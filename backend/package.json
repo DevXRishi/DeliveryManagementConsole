@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
-    "db:init": "node src/db/initDb.js"
+    "db:init": "node src/db/initDb.js",
+    "db:seed-users": "node src/db/seedUsers.js",
+    "test": "node --test"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

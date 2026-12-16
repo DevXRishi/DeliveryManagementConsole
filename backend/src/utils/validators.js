@@ -61,3 +61,23 @@ export function parseRequiredString(value, fieldName, maxLength = 255) {
   }
   return trimmed;
 }
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function parseEmail(value, fieldName = "email") {
+  const email = parseRequiredString(value, fieldName, 255).toLowerCase();
+  if (!EMAIL_REGEX.test(email)) {
+    throw new AppError(400, "Valid email is required");
+  }
+  return email;
+}
+
+export function parsePassword(value, fieldName = "password") {
+  if (typeof value !== "string" || value.length === 0) {
+    throw new AppError(400, `${fieldName} is required`);
+  }
+  if (value.length > 128) {
+    throw new AppError(400, `${fieldName} must not exceed 128 characters`);
+  }
+  return value;
+}

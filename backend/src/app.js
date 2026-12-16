@@ -2,9 +2,14 @@ import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 import pool from "./config/db.js";
+import authRoutes from "./routes/authRoutes.js";
 import { errorHandler, notFoundHandler } from "./middlewares/errorHandler.js";
 
 const app = express();
+
+if (process.env.NODE_ENV === "production") {
+  app.set("trust proxy", 1);
+}
 
 const allowedOrigins = (process.env.CLIENT_URL || "http://localhost:5173")
   .split(",")
@@ -56,6 +61,8 @@ app.get("/api/health/db", async (req, res) => {
     });
   }
 });
+
+app.use("/api/auth", authRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
