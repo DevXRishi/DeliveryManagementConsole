@@ -1,20 +1,32 @@
-
 import express from "express";
 import cors from "cors";
+import helmet from "helmet";
 import pool from "./config/db.js";
+import { errorHandler, notFoundHandler } from "./middlewares/errorHandler.js";
 
 const app = express();
 
-// Middleware
+const allowedOrigins = (process.env.CLIENT_URL || "http://localhost:5173")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+app.use(helmet());
+
 app.use(
   cors({
-    origin: process.env.CLIENT_URL || "http://localhost:5173",
+    origin(origin, callback) {
+      // Allow requests without an Origin header (e.g. curl, server health probes)
+      if (!origin || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(null, false);
+    },
   })
 );
 
-app.use(express.json());
+app.use(express.json({ limit: "100kb" }));
 
-// Health check
 app.get("/api/health", (req, res) => {
   res.status(200).json({
     success: true,
@@ -26,17 +38,17 @@ app.get("/api/health", (req, res) => {
 app.get("/api/health/db", async (req, res) => {
   try {
     const result = await pool.query(
-      "SELECT NOW() AS database_time"
+      "SELECT current_database() AS database_name, NOW() AS database_time"
     );
 
     res.status(200).json({
       success: true,
       message: "PostgreSQL connection successful",
-      database: process.env.DB_NAME,
+      database: result.rows[0].database_name,
       databaseTime: result.rows[0].database_time,
     });
   } catch (error) {
-    console.error("Database health check failed:", error.message);
+    console.error("Database health check failed:", error.message || error.code);
 
     res.status(500).json({
       success: false,
@@ -44,5 +56,8 @@ app.get("/api/health/db", async (req, res) => {
     });
   }
 });
+
+app.use(notFoundHandler);
+app.use(errorHandler);
 
 export default app;
