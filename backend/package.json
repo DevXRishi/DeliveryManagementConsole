@@ -9,6 +9,7 @@
     "db:init": "node src/db/initDb.js",
     "db:seed-users": "node src/db/seedUsers.js",
     "db:seed-riders": "node src/db/seedRiders.js",
+    "db:seed-orders": "node src/db/seedOrders.js",
     "test": "node --test --test-concurrency=1"
   },
   "dependencies": {
