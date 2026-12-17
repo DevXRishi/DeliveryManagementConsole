@@ -44,12 +44,18 @@ export function parseBoolean(value, fieldName) {
   return value;
 }
 
+const MAX_PG_AMOUNT = 99999999.99;
+
 export function parsePositiveAmount(value, fieldName = "amount") {
   const num = toFiniteNumber(value, fieldName);
-  if (num <= 0) {
-    throw new AppError(400, `${fieldName} must be a positive number`);
+  const rounded = Math.round(num * 100) / 100;
+  if (rounded <= 0 || rounded > MAX_PG_AMOUNT) {
+    throw new AppError(
+      400,
+      `${fieldName} must be between 0.01 and ${MAX_PG_AMOUNT}`
+    );
   }
-  return Math.round(num * 100) / 100;
+  return rounded;
 }
 
 export function parseCoordinate(value, min, max, fieldName) {
