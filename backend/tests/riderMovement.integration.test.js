@@ -636,13 +636,48 @@ describe("Rider Movement & Queued Dispatch Integration (PostgreSQL)", () => {
       );
       assert.equal(rider1AfterSkip.rows[0].current_latitude, 21.14);
 
-      // Reset rider2 and test two parallel worker runs (only one lock wins per rider per tick)
+      // Reset rider2 and verify the worker's in-process overlap guard prevents double movement
       await setRiderPosition(rider2Id, 21.138, 79.082, true);
-      const [raceA, raceB] = await Promise.all([
-        advanceActiveRidersMovement({ stepMeters: 150 }),
-        advanceActiveRidersMovement({ stepMeters: 150 }),
-      ]);
-      assert.equal(raceA.movedRiders + raceB.movedRiders, 2);
+
+      let signalFirstTickEntered;
+      const firstTickEntered = new Promise((resolve) => {
+        signalFirstTickEntered = resolve;
+      });
+      let releaseFirstTick;
+      const allowFirstTickToProceed = new Promise((resolve) => {
+        releaseFirstTick = resolve;
+      });
+
+      const guardWorker = startRiderMovementWorker({
+        enabled: true,
+        speedMetersPerSec: 2.5,
+        tickMs: 60_000,
+        moveTask: async ({ stepMeters }) => {
+          signalFirstTickEntered();
+          await allowFirstTickToProceed;
+          return advanceActiveRidersMovement({ stepMeters });
+        },
+        dispatchTask: async () => ({ assignedCount: 0, assignedOrderIds: [] }),
+      });
+
+      let firstTickPromise;
+      try {
+        firstTickPromise = guardWorker.runOnce();
+        await firstTickEntered;
+
+        const overlappingTick = await guardWorker.runOnce();
+        assert.equal(overlappingTick, null);
+
+        releaseFirstTick();
+        const firstTickResult = await firstTickPromise;
+        assert.equal(firstTickResult.movement.movedRiders, 2);
+      } finally {
+        releaseFirstTick?.();
+        if (firstTickPromise) {
+          await firstTickPromise.catch(() => {});
+        }
+        await guardWorker.stop();
+      }
 
       const posAfterRace = await pool.query(
         `SELECT id, current_latitude, current_longitude FROM riders WHERE id = ANY($1::int[])`,

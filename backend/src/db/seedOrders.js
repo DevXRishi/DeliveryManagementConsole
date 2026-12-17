@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import pool from "../config/db.js";
 import {
   parseCoordinate,
@@ -390,16 +391,30 @@ function allocateActiveRider(onlineRiders, activeSlotsLeft, nextIndexRef) {
   );
 }
 
-async function seedOrders() {
-  if (process.env.NODE_ENV === "production") {
-    throw new Error("Refusing to seed demo orders in production mode.");
-  }
-
-  if (process.env.TEST_DB_NAME && process.env.TEST_DB_NAME.trim() !== "") {
+export function validateOrderSeedEnv(env = process.env) {
+  if (env.TEST_DB_NAME && env.TEST_DB_NAME.trim() !== "") {
     throw new Error(
       "Refusing to seed demo orders when TEST_DB_NAME is set."
     );
   }
+
+  if (env.NODE_ENV === "production" && env.ALLOW_PROD_SEED !== "true") {
+    throw new Error(
+      "Refusing to seed demo orders in production mode unless ALLOW_PROD_SEED=true is explicitly set."
+    );
+  }
+}
+
+export function validateOrderSeedDatabase(env = process.env, connectedDb) {
+  if (env.NODE_ENV !== "production" && connectedDb !== EXPECTED_LOCAL_DB) {
+    throw new Error(
+      `Refusing to seed orders on unexpected database "${connectedDb}". Expected "${EXPECTED_LOCAL_DB}".`
+    );
+  }
+}
+
+export async function seedOrders() {
+  validateOrderSeedEnv(process.env);
 
   let client;
 
@@ -411,11 +426,7 @@ async function seedOrders() {
     );
     const connectedDb = dbCheck.rows[0]?.database_name;
 
-    if (connectedDb !== EXPECTED_LOCAL_DB) {
-      throw new Error(
-        `Refusing to seed orders on unexpected database "${connectedDb}". Expected "${EXPECTED_LOCAL_DB}".`
-      );
-    }
+    validateOrderSeedDatabase(process.env, connectedDb);
 
     await client.query("BEGIN");
     await client.query("SELECT pg_advisory_xact_lock($1)", [ADVISORY_LOCK_KEY]);
@@ -680,10 +691,16 @@ async function seedOrders() {
   }
 }
 
-seedOrders().catch((error) => {
-  console.error(
-    "Demo order seeding failed:",
-    error.message || error.code || "Unknown error"
-  );
-  process.exitCode = 1;
-});
+const isDirectRun =
+  Boolean(process.argv[1]) &&
+  import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isDirectRun) {
+  seedOrders().catch((error) => {
+    console.error(
+      "Demo order seeding failed:",
+      error.message || error.code || "Unknown error"
+    );
+    process.exitCode = 1;
+  });
+}
