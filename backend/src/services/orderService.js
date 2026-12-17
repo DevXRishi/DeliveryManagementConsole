@@ -1,5 +1,8 @@
 import pool from "../config/db.js";
+import { haversineDistanceMeters } from "../utils/geo.js";
 import { AppError } from "../utils/validators.js";
+
+const MAX_ACTIVE_ORDERS_PER_RIDER = 2;
 
 export const VALID_ORDER_STATUSES = [
   "placed",
@@ -79,6 +82,37 @@ function toOrderDto(row, statusHistory) {
   }
 
   return order;
+}
+
+async function fetchOrderWithHistory(queryable, orderId) {
+  const orderResult = await queryable.query(
+    `${ORDER_SELECT_QUERY}
+     WHERE o.id = $1`,
+    [orderId]
+  );
+
+  if (orderResult.rows.length === 0) {
+    throw new AppError(404, "Order not found");
+  }
+
+  const historyResult = await queryable.query(
+    `SELECT id, from_status, to_status, changed_by, note, changed_at
+     FROM order_status_history
+     WHERE order_id = $1
+     ORDER BY changed_at ASC, id ASC`,
+    [orderId]
+  );
+
+  const statusHistory = historyResult.rows.map((entry) => ({
+    id: entry.id,
+    fromStatus: entry.from_status,
+    toStatus: entry.to_status,
+    changedBy: entry.changed_by,
+    note: entry.note,
+    changedAt: entry.changed_at,
+  }));
+
+  return toOrderDto(orderResult.rows[0], statusHistory);
 }
 
 export async function createOrder({
@@ -165,32 +199,129 @@ export async function listOrders({ status, riderId } = {}) {
 }
 
 export async function getOrderById(orderId) {
-  const orderResult = await pool.query(
-    `${ORDER_SELECT_QUERY}
-     WHERE o.id = $1`,
-    [orderId]
-  );
+  return fetchOrderWithHistory(pool, orderId);
+}
 
-  if (orderResult.rows.length === 0) {
-    throw new AppError(404, "Order not found");
+export async function acceptOrder(orderId, adminUserId) {
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    const lockOrderResult = await client.query(
+      `SELECT o.id, o.status, o.store_id,
+              s.latitude AS store_latitude,
+              s.longitude AS store_longitude
+       FROM orders o
+       JOIN stores s ON s.id = o.store_id
+       WHERE o.id = $1
+       FOR UPDATE OF o`,
+      [orderId]
+    );
+
+    if (lockOrderResult.rows.length === 0) {
+      throw new AppError(404, "Order not found");
+    }
+
+    const targetOrder = lockOrderResult.rows[0];
+    if (targetOrder.status !== "placed") {
+      throw new AppError(
+        409,
+        `Order cannot be accepted in '${targetOrder.status}' status`
+      );
+    }
+
+    await client.query(
+      `UPDATE orders
+       SET status = 'accepted', accepted_at = NOW()
+       WHERE id = $1`,
+      [orderId]
+    );
+
+    await client.query(
+      `INSERT INTO order_status_history (order_id, from_status, to_status, changed_by, note)
+       VALUES ($1, 'placed', 'accepted', $2, 'Order accepted by admin')`,
+      [orderId, adminUserId]
+    );
+
+    const ridersResult = await client.query(
+      `SELECT r.id, r.current_latitude, r.current_longitude
+       FROM riders r
+       JOIN users u ON u.id = r.user_id
+       WHERE r.is_online = TRUE
+         AND u.is_active = TRUE
+         AND u.role = 'rider'
+       ORDER BY r.id ASC
+       FOR UPDATE OF r`
+    );
+
+    let chosenRider = null;
+
+    if (ridersResult.rows.length > 0) {
+      const riderIds = ridersResult.rows.map((rider) => rider.id);
+      const activeCountsResult = await client.query(
+        `SELECT rider_id, COUNT(*)::int AS active_count
+         FROM orders
+         WHERE rider_id = ANY($1::int[])
+           AND status IN ('rider_assigned', 'picked_up')
+         GROUP BY rider_id`,
+        [riderIds]
+      );
+
+      const activeCounts = new Map(
+        activeCountsResult.rows.map((row) => [row.rider_id, row.active_count])
+      );
+
+      let bestDistance = Infinity;
+      for (const rider of ridersResult.rows) {
+        const activeCount = activeCounts.get(rider.id) ?? 0;
+        if (activeCount >= MAX_ACTIVE_ORDERS_PER_RIDER) {
+          continue;
+        }
+
+        const distance = haversineDistanceMeters(
+          rider.current_latitude,
+          rider.current_longitude,
+          targetOrder.store_latitude,
+          targetOrder.store_longitude
+        );
+
+        // ridersResult is ordered by r.id ASC, so strict < breaks ties by smallest rider ID
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          chosenRider = rider;
+        }
+      }
+    }
+
+    let queuedForRider = true;
+
+    if (chosenRider) {
+      await client.query(
+        `UPDATE orders
+         SET status = 'rider_assigned', rider_id = $1, assigned_at = NOW()
+         WHERE id = $2`,
+        [chosenRider.id, orderId]
+      );
+
+      await client.query(
+        `INSERT INTO order_status_history (order_id, from_status, to_status, changed_by, note)
+         VALUES ($1, 'accepted', 'rider_assigned', $2, 'Assigned to nearest available rider')`,
+        [orderId, adminUserId]
+      );
+
+      queuedForRider = false;
+    }
+
+    const order = await fetchOrderWithHistory(client, orderId);
+
+    await client.query("COMMIT");
+
+    return { order, queuedForRider };
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
   }
-
-  const historyResult = await pool.query(
-    `SELECT id, from_status, to_status, changed_by, note, changed_at
-     FROM order_status_history
-     WHERE order_id = $1
-     ORDER BY changed_at ASC, id ASC`,
-    [orderId]
-  );
-
-  const statusHistory = historyResult.rows.map((entry) => ({
-    id: entry.id,
-    fromStatus: entry.from_status,
-    toStatus: entry.to_status,
-    changedBy: entry.changed_by,
-    note: entry.note,
-    changedAt: entry.changed_at,
-  }));
-
-  return toOrderDto(orderResult.rows[0], statusHistory);
 }

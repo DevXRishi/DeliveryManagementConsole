@@ -3,22 +3,27 @@ import assert from "node:assert/strict";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 
-const explicitTestUrl = process.env.TEST_DATABASE_URL?.trim() || "";
-const explicitTestDbName = process.env.TEST_DB_NAME?.trim() || "";
-const usingExplicitTestDb = Boolean(explicitTestUrl || explicitTestDbName);
+const DEV_DB_NAME = "delivery_management_db";
+const testDbName = process.env.TEST_DB_NAME?.trim() || "";
 
-if (process.env.NODE_ENV === "production" && !usingExplicitTestDb) {
+if (process.env.NODE_ENV === "production") {
+  throw new Error("Refusing to run integration tests in production mode.");
+}
+
+if (!testDbName) {
   throw new Error(
-    "Refusing to run integration tests in production without TEST_DATABASE_URL or TEST_DB_NAME"
+    "TEST_DB_NAME is required to run integration tests. Set e.g. $env:TEST_DB_NAME='delivery_management_test' after initializing it with npm run db:init."
   );
 }
 
-if (explicitTestUrl) {
-  process.env.DATABASE_URL = explicitTestUrl;
-} else if (explicitTestDbName) {
-  process.env.DATABASE_URL = "";
-  process.env.DB_NAME = explicitTestDbName;
+if (testDbName === DEV_DB_NAME) {
+  throw new Error(
+    `Refusing to run integration tests against development database "${DEV_DB_NAME}". Use a dedicated TEST_DB_NAME.`
+  );
 }
+
+process.env.DATABASE_URL = "";
+process.env.DB_NAME = testDbName;
 
 const TEST_SECRET = "order-integration-test-jwt-secret-32-chars";
 const prevSecret = process.env.JWT_SECRET;
@@ -54,11 +59,10 @@ describe("Order API integration (PostgreSQL)", () => {
       "SELECT current_database() AS database_name"
     );
     const connectedDb = dbCheck.rows[0]?.database_name;
-    const expectedDb = explicitTestDbName || "delivery_management_db";
 
-    if (!explicitTestUrl && connectedDb !== expectedDb) {
+    if (connectedDb === DEV_DB_NAME || connectedDb !== testDbName) {
       throw new Error(
-        `Refusing to run integration tests against unexpected database "${connectedDb}". Expected "${expectedDb}".`
+        `Refusing to run integration tests against unexpected database "${connectedDb}". Expected "${testDbName}".`
       );
     }
 

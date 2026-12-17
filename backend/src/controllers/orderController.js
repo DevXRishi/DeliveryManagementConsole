@@ -1,5 +1,6 @@
 import {
   VALID_ORDER_STATUSES,
+  acceptOrder,
   createOrder,
   getOrderById,
   listOrders,
@@ -103,6 +104,17 @@ export async function getOrderByIdHandler(req, res) {
 
   res.status(200).json({
     success: true,
+    order,
+  });
+}
+
+export async function acceptOrderHandler(req, res) {
+  const orderId = parsePositiveInt(req.params.id, "orderId");
+  const { order, queuedForRider } = await acceptOrder(orderId, req.user.id);
+
+  res.status(200).json({
+    success: true,
+    queuedForRider,
     order,
   });
 }

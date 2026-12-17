@@ -4,23 +4,28 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import express from "express";
 
-const explicitTestUrl = process.env.TEST_DATABASE_URL?.trim() || "";
-const explicitTestDbName = process.env.TEST_DB_NAME?.trim() || "";
-const usingExplicitTestDb = Boolean(explicitTestUrl || explicitTestDbName);
+const DEV_DB_NAME = "delivery_management_db";
+const testDbName = process.env.TEST_DB_NAME?.trim() || "";
 
-if (process.env.NODE_ENV === "production" && !usingExplicitTestDb) {
+if (process.env.NODE_ENV === "production") {
+  throw new Error("Refusing to run integration tests in production mode.");
+}
+
+if (!testDbName) {
   throw new Error(
-    "Refusing to run integration tests in production without TEST_DATABASE_URL or TEST_DB_NAME"
+    "TEST_DB_NAME is required to run integration tests. Set e.g. $env:TEST_DB_NAME='delivery_management_test' after initializing it with npm run db:init."
   );
 }
 
-if (explicitTestUrl) {
-  process.env.DATABASE_URL = explicitTestUrl;
-} else if (explicitTestDbName) {
-  // Set empty string rather than deleting so dotenv/config cannot repopulate DATABASE_URL
-  process.env.DATABASE_URL = "";
-  process.env.DB_NAME = explicitTestDbName;
+if (testDbName === DEV_DB_NAME) {
+  throw new Error(
+    `Refusing to run integration tests against development database "${DEV_DB_NAME}". Use a dedicated TEST_DB_NAME.`
+  );
 }
+
+// Set empty string rather than deleting so dotenv/config cannot repopulate DATABASE_URL
+process.env.DATABASE_URL = "";
+process.env.DB_NAME = testDbName;
 
 const TEST_SECRET = "integration-test-jwt-secret-at-least-32-chars";
 const prevSecret = process.env.JWT_SECRET;
@@ -53,11 +58,10 @@ describe("Auth & RBAC integration (PostgreSQL)", () => {
       "SELECT current_database() AS database_name"
     );
     const connectedDb = dbCheck.rows[0]?.database_name;
-    const expectedDb = explicitTestDbName || "delivery_management_db";
 
-    if (!explicitTestUrl && connectedDb !== expectedDb) {
+    if (connectedDb === DEV_DB_NAME || connectedDb !== testDbName) {
       throw new Error(
-        `Refusing to run integration tests against unexpected database "${connectedDb}". Expected "${expectedDb}".`
+        `Refusing to run integration tests against unexpected database "${connectedDb}". Expected "${testDbName}".`
       );
     }
 

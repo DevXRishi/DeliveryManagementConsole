@@ -1,5 +1,6 @@
 import { Router } from "express";
 import {
+  acceptOrderHandler,
   createOrderHandler,
   getOrderByIdHandler,
   listOrdersHandler,
@@ -13,5 +14,6 @@ router.use(verifyToken);
 router.post("/", requireRole("admin"), createOrderHandler);
 router.get("/", requireRole("admin", "rider"), listOrdersHandler);
 router.get("/:id", requireRole("admin", "rider"), getOrderByIdHandler);
+router.patch("/:id/accept", requireRole("admin"), acceptOrderHandler);
 
 export default router;
