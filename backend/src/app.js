@@ -4,6 +4,7 @@ import helmet from "helmet";
 import pool from "./config/db.js";
 import authRoutes from "./routes/authRoutes.js";
 import storeRoutes from "./routes/storeRoutes.js";
+import riderRoutes from "./routes/riderRoutes.js";
 import { errorHandler, notFoundHandler } from "./middlewares/errorHandler.js";
 
 const app = express();
@@ -65,6 +66,7 @@ app.get("/api/health/db", async (req, res) => {
 
 app.use("/api/auth", authRoutes);
 app.use("/api/stores", storeRoutes);
+app.use("/api/riders", riderRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

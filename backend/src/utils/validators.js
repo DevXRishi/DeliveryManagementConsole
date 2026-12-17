@@ -24,12 +24,24 @@ function toFiniteNumber(value, fieldName) {
   throw new AppError(400, `${fieldName} must be a valid number`);
 }
 
+const MAX_PG_INT = 2147483647;
+
 export function parsePositiveInt(value, fieldName) {
   const num = toFiniteNumber(value, fieldName);
-  if (!Number.isInteger(num) || num <= 0) {
-    throw new AppError(400, `${fieldName} must be a positive integer`);
+  if (!Number.isInteger(num) || num <= 0 || num > MAX_PG_INT) {
+    throw new AppError(
+      400,
+      `${fieldName} must be a valid 32-bit positive integer`
+    );
   }
   return num;
+}
+
+export function parseBoolean(value, fieldName) {
+  if (typeof value !== "boolean") {
+    throw new AppError(400, `${fieldName} must be a boolean`);
+  }
+  return value;
 }
 
 export function parsePositiveAmount(value, fieldName = "amount") {
