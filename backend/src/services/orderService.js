@@ -1,5 +1,8 @@
 import pool from "../config/db.js";
-import { haversineDistanceMeters } from "../utils/geo.js";
+import {
+  haversineDistanceMeters,
+  stepTowardsCoordinate,
+} from "../utils/geo.js";
 import {
   AppError,
   parsePositiveInt,
@@ -251,55 +254,11 @@ export async function acceptOrder(orderId, adminUserId) {
       [orderId, adminUserId]
     );
 
-    const ridersResult = await client.query(
-      `SELECT r.id, r.current_latitude, r.current_longitude
-       FROM riders r
-       JOIN users u ON u.id = r.user_id
-       WHERE r.is_online = TRUE
-         AND u.is_active = TRUE
-         AND u.role = 'rider'
-       ORDER BY r.id ASC
-       FOR UPDATE OF r`
+    const chosenRider = await findNearestAvailableRider(
+      client,
+      targetOrder.store_latitude,
+      targetOrder.store_longitude
     );
-
-    let chosenRider = null;
-
-    if (ridersResult.rows.length > 0) {
-      const riderIds = ridersResult.rows.map((rider) => rider.id);
-      const activeCountsResult = await client.query(
-        `SELECT rider_id, COUNT(*)::int AS active_count
-         FROM orders
-         WHERE rider_id = ANY($1::int[])
-           AND status IN ('rider_assigned', 'picked_up')
-         GROUP BY rider_id`,
-        [riderIds]
-      );
-
-      const activeCounts = new Map(
-        activeCountsResult.rows.map((row) => [row.rider_id, row.active_count])
-      );
-
-      let bestDistance = Infinity;
-      for (const rider of ridersResult.rows) {
-        const activeCount = activeCounts.get(rider.id) ?? 0;
-        if (activeCount >= MAX_ACTIVE_ORDERS_PER_RIDER) {
-          continue;
-        }
-
-        const distance = haversineDistanceMeters(
-          rider.current_latitude,
-          rider.current_longitude,
-          targetOrder.store_latitude,
-          targetOrder.store_longitude
-        );
-
-        // ridersResult is ordered by r.id ASC, so strict < breaks ties by smallest rider ID
-        if (distance < bestDistance) {
-          bestDistance = distance;
-          chosenRider = rider;
-        }
-      }
-    }
 
     let queuedForRider = true;
 
@@ -331,6 +290,62 @@ export async function acceptOrder(orderId, adminUserId) {
   } finally {
     client.release();
   }
+}
+
+async function findNearestAvailableRider(client, storeLatitude, storeLongitude) {
+  const ridersResult = await client.query(
+    `SELECT r.id, r.current_latitude, r.current_longitude
+     FROM riders r
+     JOIN users u ON u.id = r.user_id
+     WHERE r.is_online = TRUE
+       AND u.is_active = TRUE
+       AND u.role = 'rider'
+     ORDER BY r.id ASC
+     FOR UPDATE OF r`
+  );
+
+  if (ridersResult.rows.length === 0) {
+    return null;
+  }
+
+  const riderIds = ridersResult.rows.map((rider) => rider.id);
+  const activeCountsResult = await client.query(
+    `SELECT rider_id, COUNT(*)::int AS active_count
+     FROM orders
+     WHERE rider_id = ANY($1::int[])
+       AND status IN ('rider_assigned', 'picked_up')
+     GROUP BY rider_id`,
+    [riderIds]
+  );
+
+  const activeCounts = new Map(
+    activeCountsResult.rows.map((row) => [row.rider_id, row.active_count])
+  );
+
+  let chosenRider = null;
+  let bestDistance = Infinity;
+
+  for (const rider of ridersResult.rows) {
+    const activeCount = activeCounts.get(rider.id) ?? 0;
+    if (activeCount >= MAX_ACTIVE_ORDERS_PER_RIDER) {
+      continue;
+    }
+
+    const distance = haversineDistanceMeters(
+      rider.current_latitude,
+      rider.current_longitude,
+      storeLatitude,
+      storeLongitude
+    );
+
+    // ridersResult is ordered by r.id ASC, so strict < breaks ties by smallest rider ID
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      chosenRider = rider;
+    }
+  }
+
+  return chosenRider;
 }
 
 export async function cancelOrder(orderId, adminUserId, cancelReason) {
@@ -466,4 +481,297 @@ export async function cancelExpiredPlacedOrders({
   } finally {
     client.release();
   }
+}
+
+async function advanceSingleRiderMovement(riderId, stepMeters, stepFn) {
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    const riderResult = await client.query(
+      `SELECT id, current_latitude, current_longitude
+       FROM riders
+       WHERE id = $1
+       FOR UPDATE SKIP LOCKED`,
+      [riderId]
+    );
+
+    if (riderResult.rows.length === 0) {
+      await client.query("COMMIT");
+      return { moved: false, transitionedTo: null };
+    }
+
+    const rider = riderResult.rows[0];
+
+    const orderResult = await client.query(
+      `SELECT o.id,
+              o.status,
+              o.customer_latitude,
+              o.customer_longitude,
+              s.latitude AS store_latitude,
+              s.longitude AS store_longitude
+       FROM orders o
+       JOIN stores s ON s.id = o.store_id
+       WHERE o.rider_id = $1
+         AND o.status IN ('rider_assigned', 'picked_up')
+       ORDER BY o.assigned_at ASC NULLS LAST, o.id ASC
+       LIMIT 1
+       FOR UPDATE OF o`,
+      [riderId]
+    );
+
+    if (orderResult.rows.length === 0) {
+      await client.query("COMMIT");
+      return { moved: false, transitionedTo: null };
+    }
+
+    const targetOrder = orderResult.rows[0];
+    const targetLat =
+      targetOrder.status === "rider_assigned"
+        ? targetOrder.store_latitude
+        : targetOrder.customer_latitude;
+    const targetLng =
+      targetOrder.status === "rider_assigned"
+        ? targetOrder.store_longitude
+        : targetOrder.customer_longitude;
+
+    const nextPosition = stepFn(
+      rider.current_latitude,
+      rider.current_longitude,
+      targetLat,
+      targetLng,
+      stepMeters
+    );
+
+    await client.query(
+      `UPDATE riders
+       SET current_latitude = $1,
+           current_longitude = $2,
+           updated_at = NOW()
+       WHERE id = $3`,
+      [nextPosition.latitude, nextPosition.longitude, riderId]
+    );
+
+    let transitionedTo = null;
+
+    if (nextPosition.arrived && targetOrder.status === "rider_assigned") {
+      const pickupRes = await client.query(
+        `UPDATE orders
+         SET status = 'picked_up',
+             picked_up_at = NOW()
+         WHERE id = $1
+           AND status = 'rider_assigned'
+         RETURNING picked_up_at`,
+        [targetOrder.id]
+      );
+
+      if (pickupRes.rows.length > 0) {
+        await client.query(
+          `INSERT INTO order_status_history (
+             order_id, from_status, to_status, changed_by, note, changed_at
+           )
+           VALUES ($1, 'rider_assigned', 'picked_up', NULL, 'Rider arrived at store and picked up order', $2)`,
+          [targetOrder.id, pickupRes.rows[0].picked_up_at]
+        );
+        transitionedTo = "picked_up";
+      }
+    } else if (nextPosition.arrived && targetOrder.status === "picked_up") {
+      const deliveredRes = await client.query(
+        `UPDATE orders
+         SET status = 'delivered',
+             delivered_at = NOW()
+         WHERE id = $1
+           AND status = 'picked_up'
+         RETURNING delivered_at`,
+        [targetOrder.id]
+      );
+
+      if (deliveredRes.rows.length > 0) {
+        await client.query(
+          `INSERT INTO order_status_history (
+             order_id, from_status, to_status, changed_by, note, changed_at
+           )
+           VALUES ($1, 'picked_up', 'delivered', NULL, 'Order delivered to customer', $2)`,
+          [targetOrder.id, deliveredRes.rows[0].delivered_at]
+        );
+        transitionedTo = "delivered";
+      }
+    }
+
+    await client.query("COMMIT");
+
+    return { moved: true, transitionedTo };
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function advanceActiveRidersMovement({
+  stepMeters = 150,
+  stepFn = stepTowardsCoordinate,
+} = {}) {
+  if (
+    typeof stepMeters !== "number" ||
+    !Number.isFinite(stepMeters) ||
+    stepMeters <= 0
+  ) {
+    throw new AppError(400, "stepMeters must be a positive finite number");
+  }
+
+  const candidatesRes = await pool.query(
+    `SELECT DISTINCT rider_id
+     FROM orders
+     WHERE rider_id IS NOT NULL
+       AND status IN ('rider_assigned', 'picked_up')
+     ORDER BY rider_id ASC`
+  );
+
+  let movedRiders = 0;
+  let pickedUpCount = 0;
+  let deliveredCount = 0;
+  const failedRiderIds = [];
+
+  for (const row of candidatesRes.rows) {
+    try {
+      const outcome = await advanceSingleRiderMovement(
+        row.rider_id,
+        stepMeters,
+        stepFn
+      );
+      if (outcome.moved) {
+        movedRiders += 1;
+      }
+      if (outcome.transitionedTo === "picked_up") {
+        pickedUpCount += 1;
+      } else if (outcome.transitionedTo === "delivered") {
+        deliveredCount += 1;
+      }
+    } catch (error) {
+      failedRiderIds.push(row.rider_id);
+      console.error(
+        `Rider movement failed for rider ${row.rider_id}:`,
+        error.message || error.code || "Unknown error"
+      );
+    }
+  }
+
+  return {
+    movedRiders,
+    pickedUpCount,
+    deliveredCount,
+    failedRiderIds,
+  };
+}
+
+async function assignSingleQueuedOrder(orderId) {
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    const orderResult = await client.query(
+      `SELECT o.id,
+              o.status,
+              s.latitude AS store_latitude,
+              s.longitude AS store_longitude
+       FROM orders o
+       JOIN stores s ON s.id = o.store_id
+       WHERE o.id = $1
+       FOR UPDATE OF o SKIP LOCKED`,
+      [orderId]
+    );
+
+    if (orderResult.rows.length === 0) {
+      await client.query("COMMIT");
+      return { assigned: false, noCapacity: false };
+    }
+
+    const queuedOrder = orderResult.rows[0];
+    if (queuedOrder.status !== "accepted") {
+      await client.query("COMMIT");
+      return { assigned: false, noCapacity: false };
+    }
+
+    const chosenRider = await findNearestAvailableRider(
+      client,
+      queuedOrder.store_latitude,
+      queuedOrder.store_longitude
+    );
+
+    if (!chosenRider) {
+      await client.query("COMMIT");
+      return { assigned: false, noCapacity: true };
+    }
+
+    const assignRes = await client.query(
+      `UPDATE orders
+       SET status = 'rider_assigned',
+           rider_id = $1,
+           assigned_at = NOW()
+       WHERE id = $2
+         AND status = 'accepted'
+       RETURNING assigned_at`,
+      [chosenRider.id, orderId]
+    );
+
+    if (assignRes.rows.length > 0) {
+      await client.query(
+        `INSERT INTO order_status_history (
+           order_id, from_status, to_status, changed_by, note, changed_at
+         )
+         VALUES ($1, 'accepted', 'rider_assigned', NULL, 'Assigned queued order to nearest available rider', $2)`,
+        [orderId, assignRes.rows[0].assigned_at]
+      );
+    }
+
+    await client.query("COMMIT");
+
+    return { assigned: assignRes.rows.length > 0, noCapacity: false };
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function assignQueuedAcceptedOrders({ batchSize = 20 } = {}) {
+  const validBatchSize = parsePositiveInt(batchSize, "batchSize");
+
+  const queueRes = await pool.query(
+    `SELECT id
+     FROM orders
+     WHERE status = 'accepted'
+     ORDER BY accepted_at ASC NULLS LAST, id ASC
+     LIMIT $1`,
+    [validBatchSize]
+  );
+
+  const assignedOrderIds = [];
+
+  for (const row of queueRes.rows) {
+    try {
+      const outcome = await assignSingleQueuedOrder(row.id);
+      if (outcome.assigned) {
+        assignedOrderIds.push(row.id);
+      }
+      if (outcome.noCapacity) {
+        break;
+      }
+    } catch (error) {
+      console.error(
+        `Queued dispatch failed for order ${row.id}:`,
+        error.message || error.code || "Unknown error"
+      );
+    }
+  }
+
+  return {
+    assignedCount: assignedOrderIds.length,
+    assignedOrderIds,
+  };
 }

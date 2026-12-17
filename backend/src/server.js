@@ -6,12 +6,18 @@ import {
   getAutoCancelConfig,
   startAutoCancelWorker,
 } from "./workers/autoCancelWorker.js";
+import {
+  getMovementConfig,
+  startRiderMovementWorker,
+} from "./workers/riderMovementWorker.js";
 
 validateJwtConfig();
 getAutoCancelConfig();
+getMovementConfig();
 
 const PORT = process.env.PORT || 5000;
 let autoCancelWorker = null;
+let riderMovementWorker = null;
 let isShuttingDown = false;
 
 const server = app.listen(PORT, () => {
@@ -32,6 +38,7 @@ const server = app.listen(PORT, () => {
 
   console.log(`Server running on http://localhost:${PORT}`);
   autoCancelWorker = startAutoCancelWorker();
+  riderMovementWorker = startRiderMovementWorker();
 });
 
 async function shutdown(signal) {
@@ -45,6 +52,9 @@ async function shutdown(signal) {
   try {
     if (autoCancelWorker) {
       await autoCancelWorker.stop();
+    }
+    if (riderMovementWorker) {
+      await riderMovementWorker.stop();
     }
 
     if (server.listening) {
