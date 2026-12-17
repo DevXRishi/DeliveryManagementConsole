@@ -1,8 +1,15 @@
 import pool from "../config/db.js";
 import { haversineDistanceMeters } from "../utils/geo.js";
-import { AppError } from "../utils/validators.js";
+import {
+  AppError,
+  parsePositiveInt,
+  parseRequiredString,
+} from "../utils/validators.js";
 
 const MAX_ACTIVE_ORDERS_PER_RIDER = 2;
+const CANCELLABLE_ORDER_STATUSES = ["placed", "accepted"];
+export const DEFAULT_AUTO_CANCEL_REASON =
+  "Automatically cancelled: not accepted within 2 minutes";
 
 export const VALID_ORDER_STATUSES = [
   "placed",
@@ -318,6 +325,141 @@ export async function acceptOrder(orderId, adminUserId) {
     await client.query("COMMIT");
 
     return { order, queuedForRider };
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function cancelOrder(orderId, adminUserId, cancelReason) {
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    const lockOrderResult = await client.query(
+      `SELECT id, status
+       FROM orders
+       WHERE id = $1
+       FOR UPDATE`,
+      [orderId]
+    );
+
+    if (lockOrderResult.rows.length === 0) {
+      throw new AppError(404, "Order not found");
+    }
+
+    const targetOrder = lockOrderResult.rows[0];
+    if (!CANCELLABLE_ORDER_STATUSES.includes(targetOrder.status)) {
+      throw new AppError(
+        409,
+        `Order cannot be cancelled in '${targetOrder.status}' status`
+      );
+    }
+
+    await client.query(
+      `UPDATE orders
+       SET status = 'cancelled',
+           cancel_reason = $1,
+           cancelled_at = NOW(),
+           rider_id = NULL
+       WHERE id = $2`,
+      [cancelReason, orderId]
+    );
+
+    await client.query(
+      `INSERT INTO order_status_history (order_id, from_status, to_status, changed_by, note)
+       VALUES ($1, $2, 'cancelled', $3, $4)`,
+      [orderId, targetOrder.status, adminUserId, cancelReason]
+    );
+
+    const order = await fetchOrderWithHistory(client, orderId);
+
+    await client.query("COMMIT");
+
+    return order;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function cancelExpiredPlacedOrders({
+  timeoutSeconds = 120,
+  batchSize = 50,
+  cancelReason = DEFAULT_AUTO_CANCEL_REASON,
+} = {}) {
+  const validTimeoutSeconds = parsePositiveInt(
+    timeoutSeconds,
+    "timeoutSeconds"
+  );
+  const validBatchSize = parsePositiveInt(batchSize, "batchSize");
+  const validReason = parseRequiredString(cancelReason, "cancelReason", 100);
+
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    const cancelResult = await client.query(
+      `WITH expired AS (
+         SELECT id
+         FROM orders
+         WHERE status = 'placed'
+           AND created_at <= NOW() - make_interval(secs => $1::int)
+         ORDER BY created_at ASC, id ASC
+         LIMIT $2
+         FOR UPDATE SKIP LOCKED
+       )
+       UPDATE orders o
+       SET status = 'cancelled',
+           cancel_reason = $3,
+           cancelled_at = NOW(),
+           rider_id = NULL
+       FROM expired
+       WHERE o.id = expired.id
+         AND o.status = 'placed'
+       RETURNING o.id, o.cancelled_at`,
+      [validTimeoutSeconds, validBatchSize, validReason]
+    );
+
+    const cancelledRows = cancelResult.rows;
+
+    if (cancelledRows.length > 0) {
+      const orderIds = cancelledRows.map((row) => row.id);
+      const cancelledTimestamps = cancelledRows.map((row) => row.cancelled_at);
+
+      await client.query(
+        `INSERT INTO order_status_history (
+           order_id,
+           from_status,
+           to_status,
+           changed_by,
+           note,
+           changed_at
+         )
+         SELECT
+           t.order_id,
+           'placed',
+           'cancelled',
+           NULL,
+           $2,
+           t.changed_at
+         FROM UNNEST($1::int[], $3::timestamptz[]) AS t(order_id, changed_at)`,
+        [orderIds, validReason, cancelledTimestamps]
+      );
+    }
+
+    await client.query("COMMIT");
+
+    return {
+      cancelledCount: cancelledRows.length,
+      cancelledOrderIds: cancelledRows.map((row) => row.id),
+    };
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
     throw error;

@@ -1,6 +1,7 @@
 import {
   VALID_ORDER_STATUSES,
   acceptOrder,
+  cancelOrder,
   createOrder,
   getOrderById,
   listOrders,
@@ -115,6 +116,27 @@ export async function acceptOrderHandler(req, res) {
   res.status(200).json({
     success: true,
     queuedForRider,
+    order,
+  });
+}
+
+export async function cancelOrderHandler(req, res) {
+  const orderId = parsePositiveInt(req.params.id, "orderId");
+
+  if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+    throw new AppError(400, "Request body must be a JSON object");
+  }
+
+  const cancelReason = parseRequiredString(
+    req.body.cancelReason,
+    "cancelReason",
+    100
+  );
+
+  const order = await cancelOrder(orderId, req.user.id, cancelReason);
+
+  res.status(200).json({
+    success: true,
     order,
   });
 }

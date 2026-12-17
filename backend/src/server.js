@@ -1,11 +1,87 @@
 import "dotenv/config";
 import app from "./app.js";
+import pool from "./config/db.js";
 import { validateJwtConfig } from "./config/jwt.js";
+import {
+  getAutoCancelConfig,
+  startAutoCancelWorker,
+} from "./workers/autoCancelWorker.js";
 
 validateJwtConfig();
+getAutoCancelConfig();
 
 const PORT = process.env.PORT || 5000;
+let autoCancelWorker = null;
+let isShuttingDown = false;
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
+  if (isShuttingDown) {
+    if (server.listening) {
+      server.close((error) => {
+        if (error) {
+          console.error(
+            "Error closing HTTP server during aborted startup:",
+            error.message || error.code || "Unknown error"
+          );
+        }
+      });
+      server.closeIdleConnections?.();
+    }
+    return;
+  }
+
   console.log(`Server running on http://localhost:${PORT}`);
+  autoCancelWorker = startAutoCancelWorker();
+});
+
+async function shutdown(signal) {
+  if (isShuttingDown) {
+    return;
+  }
+  isShuttingDown = true;
+
+  console.log(`Received ${signal}. Shutting down gracefully...`);
+
+  try {
+    if (autoCancelWorker) {
+      await autoCancelWorker.stop();
+    }
+
+    if (server.listening) {
+      await new Promise((resolve, reject) => {
+        server.close((error) => {
+          if (error) {
+            reject(error);
+          } else {
+            resolve();
+          }
+        });
+        server.closeIdleConnections?.();
+      });
+    }
+  } catch (error) {
+    console.error(
+      "Error during graceful shutdown:",
+      error.message || error.code || "Unknown error"
+    );
+    process.exitCode = 1;
+  } finally {
+    try {
+      await pool.end();
+    } catch (error) {
+      console.error(
+        "Error closing PostgreSQL pool:",
+        error.message || error.code || "Unknown error"
+      );
+      process.exitCode = 1;
+    }
+  }
+}
+
+process.on("SIGINT", () => {
+  void shutdown("SIGINT");
+});
+
+process.on("SIGTERM", () => {
+  void shutdown("SIGTERM");
 });
