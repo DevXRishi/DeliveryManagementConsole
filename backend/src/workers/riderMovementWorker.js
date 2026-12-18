@@ -5,7 +5,7 @@ import {
 import { parsePositiveInt } from "../utils/validators.js";
 
 const DEFAULT_ENABLED = true;
-const DEFAULT_SPEED_METERS_PER_SEC = 150;
+const DEFAULT_SPEED_METERS_PER_SEC = 6.94;
 const DEFAULT_TICK_MS = 1000;
 const DEFAULT_QUEUE_BATCH_SIZE = 20;
 

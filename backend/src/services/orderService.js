@@ -690,7 +690,7 @@ async function advanceSingleRiderMovement(riderId, stepMeters, stepFn) {
 }
 
 export async function advanceActiveRidersMovement({
-  stepMeters = 150,
+  stepMeters = 6.94,
   stepFn = stepTowardsCoordinate,
 } = {}) {
   if (

@@ -734,13 +734,60 @@ describe("Rider Movement & Queued Dispatch Integration (PostgreSQL)", () => {
 });
 
 describe("Rider movement worker config & lifecycle", () => {
-  it("validates environment variables including decimal speeds and rejects invalid config", () => {
+  it("validates environment variables including default 6.94 m/s speed, overrides, and invalid config rejection", () => {
     const defaults = getMovementConfig({});
     assert.deepEqual(defaults, {
       enabled: true,
-      speedMetersPerSec: 150,
+      speedMetersPerSec: 6.94,
       tickMs: 1000,
     });
+
+    const blankFallback = getMovementConfig({
+      MOVEMENT_ENABLED: "  ",
+      RIDER_SPEED_METERS_PER_SEC: "",
+      MOVEMENT_TICK_MS: "  ",
+    });
+    assert.deepEqual(blankFallback, {
+      enabled: true,
+      speedMetersPerSec: 6.94,
+      tickMs: 1000,
+    });
+
+    const prevSpeed = process.env.RIDER_SPEED_METERS_PER_SEC;
+    const prevTick = process.env.MOVEMENT_TICK_MS;
+    const prevEnabled = process.env.MOVEMENT_ENABLED;
+    try {
+      delete process.env.RIDER_SPEED_METERS_PER_SEC;
+      delete process.env.MOVEMENT_TICK_MS;
+      process.env.MOVEMENT_ENABLED = "false";
+
+      const defaultWorker = startRiderMovementWorker();
+      assert.equal(defaultWorker.config.speedMetersPerSec, 6.94);
+      assert.equal(defaultWorker.config.tickMs, 1000);
+      assert.equal(defaultWorker.config.stepMeters, 6.94);
+
+      process.env.RIDER_SPEED_METERS_PER_SEC = "18.5";
+      const overriddenWorker = startRiderMovementWorker();
+      assert.equal(overriddenWorker.config.speedMetersPerSec, 18.5);
+      assert.equal(overriddenWorker.config.tickMs, 1000);
+      assert.equal(overriddenWorker.config.stepMeters, 18.5);
+    } finally {
+      if (prevSpeed === undefined) {
+        delete process.env.RIDER_SPEED_METERS_PER_SEC;
+      } else {
+        process.env.RIDER_SPEED_METERS_PER_SEC = prevSpeed;
+      }
+      if (prevTick === undefined) {
+        delete process.env.MOVEMENT_TICK_MS;
+      } else {
+        process.env.MOVEMENT_TICK_MS = prevTick;
+      }
+      if (prevEnabled === undefined) {
+        delete process.env.MOVEMENT_ENABLED;
+      } else {
+        process.env.MOVEMENT_ENABLED = prevEnabled;
+      }
+    }
 
     const decimalSpeed = getMovementConfig({
       MOVEMENT_ENABLED: "false",
