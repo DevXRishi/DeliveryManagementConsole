@@ -1,0 +1,92 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in root .env}
+      POSTGRES_DB: ${POSTGRES_DB:-delivery_management_db}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-delivery_management_db}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ["node", "scripts/dockerStart.js"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 5000
+      CLIENT_URL: ${CLIENT_URL:-http://localhost:3000,http://127.0.0.1:3000}
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ${POSTGRES_DB:-delivery_management_db}
+      DB_USER: ${POSTGRES_USER:-postgres}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in root .env}
+      DATABASE_URL: ""
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in root .env (>= 32 chars)}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-1d}
+      AUTO_SEED_ON_STARTUP: ${AUTO_SEED_ON_STARTUP:-true}
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
+      SEED_RIDER_EMAIL: ${SEED_RIDER_EMAIL:-}
+      SEED_RIDER_PASSWORD: ${SEED_RIDER_PASSWORD:-}
+      MOVEMENT_ENABLED: ${MOVEMENT_ENABLED:-true}
+      RIDER_SPEED_METERS_PER_SEC: ${RIDER_SPEED_METERS_PER_SEC:-150}
+      MOVEMENT_TICK_MS: ${MOVEMENT_TICK_MS:-1000}
+      AUTO_CANCEL_ENABLED: ${AUTO_CANCEL_ENABLED:-true}
+      AUTO_CANCEL_TIMEOUT_SECONDS: ${AUTO_CANCEL_TIMEOUT_SECONDS:-120}
+      AUTO_CANCEL_BATCH_SIZE: ${AUTO_CANCEL_BATCH_SIZE:-50}
+      AUTO_CANCEL_TICK_MS: ${AUTO_CANCEL_TICK_MS:-1000}
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-5000}:5000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:5000/api/health/db').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ""
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_PORT:-3000}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  postgres_data:
