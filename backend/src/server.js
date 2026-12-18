@@ -4,6 +4,7 @@ import app from "./app.js";
 import pool from "./config/db.js";
 import { validateJwtConfig } from "./config/jwt.js";
 import { createSocketServer } from "./realtime/socketServer.js";
+import { logStartupDiagnostics } from "./utils/startupDiagnostics.js";
 import {
   getAutoCancelConfig,
   startAutoCancelWorker,
@@ -45,6 +46,11 @@ server.listen(PORT, () => {
   console.log(`Server running on http://localhost:${PORT}`);
   autoCancelWorker = startAutoCancelWorker();
   riderMovementWorker = startRiderMovementWorker();
+  // TEMPORARY: log non-sensitive runtime and DB schema diagnostics on startup.
+  void logStartupDiagnostics({
+    autoCancelEnabled: autoCancelWorker.enabled,
+    movementEnabled: riderMovementWorker.enabled,
+  });
 });
 
 async function shutdown(signal) {
