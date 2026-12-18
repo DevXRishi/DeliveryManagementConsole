@@ -1,11 +1,13 @@
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
+import { getAllowedOrigins, isOriginAllowed } from "./config/cors.js";
 import pool from "./config/db.js";
 import authRoutes from "./routes/authRoutes.js";
 import storeRoutes from "./routes/storeRoutes.js";
 import riderRoutes from "./routes/riderRoutes.js";
 import orderRoutes from "./routes/orderRoutes.js";
+import reportRoutes from "./routes/reportRoutes.js";
 import { errorHandler, notFoundHandler } from "./middlewares/errorHandler.js";
 
 const app = express();
@@ -14,10 +16,7 @@ if (process.env.NODE_ENV === "production") {
   app.set("trust proxy", 1);
 }
 
-const allowedOrigins = (process.env.CLIENT_URL || "http://localhost:5173")
-  .split(",")
-  .map((origin) => origin.trim())
-  .filter(Boolean);
+const allowedOrigins = getAllowedOrigins();
 
 app.use(helmet());
 
@@ -25,7 +24,7 @@ app.use(
   cors({
     origin(origin, callback) {
       // Allow requests without an Origin header (e.g. curl, server health probes)
-      if (!origin || allowedOrigins.includes(origin)) {
+      if (isOriginAllowed(origin, allowedOrigins)) {
         return callback(null, true);
       }
       return callback(null, false);
@@ -69,6 +68,7 @@ app.use("/api/auth", authRoutes);
 app.use("/api/stores", storeRoutes);
 app.use("/api/riders", riderRoutes);
 app.use("/api/orders", orderRoutes);
+app.use("/api/reports", reportRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

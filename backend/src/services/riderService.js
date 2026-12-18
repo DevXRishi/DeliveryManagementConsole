@@ -1,4 +1,5 @@
 import pool from "../config/db.js";
+import { emitRiderAvailabilityChanged } from "../realtime/socketEvents.js";
 import { AppError } from "../utils/validators.js";
 
 const RIDER_SELECT_QUERY = `
@@ -74,17 +75,58 @@ export async function getRiderById(riderId) {
 }
 
 export async function updateRiderAvailability(riderId, isOnline) {
-  const updateResult = await pool.query(
-    `UPDATE riders
-     SET is_online = $1, updated_at = NOW()
-     WHERE id = $2
-     RETURNING id`,
-    [isOnline, riderId]
-  );
+  const client = await pool.connect();
+  let wasOnline;
 
-  if (updateResult.rows.length === 0) {
-    throw new AppError(404, "Rider not found");
+  try {
+    await client.query("BEGIN");
+
+    const prevResult = await client.query(
+      `SELECT is_online
+       FROM riders
+       WHERE id = $1
+       FOR UPDATE`,
+      [riderId]
+    );
+
+    if (prevResult.rows.length === 0) {
+      throw new AppError(404, "Rider not found");
+    }
+
+    wasOnline = prevResult.rows[0].is_online;
+
+    await client.query(
+      `UPDATE riders
+       SET is_online = $1, updated_at = NOW()
+       WHERE id = $2`,
+      [isOnline, riderId]
+    );
+
+    const riderResult = await client.query(
+      `${RIDER_SELECT_QUERY}
+       WHERE r.id = $1
+       ${RIDER_GROUP_BY}`,
+      [riderId]
+    );
+
+    await client.query("COMMIT");
+
+    const rider = toRiderDto(riderResult.rows[0]);
+
+    if (wasOnline !== rider.isOnline) {
+      emitRiderAvailabilityChanged({
+        riderId: rider.riderId,
+        isOnline: rider.isOnline,
+        activeOrderCount: rider.activeOrderCount,
+        updatedAt: rider.updatedAt,
+      });
+    }
+
+    return rider;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
   }
-
-  return getRiderById(riderId);
 }

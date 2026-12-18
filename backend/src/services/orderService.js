@@ -1,5 +1,14 @@
 import pool from "../config/db.js";
 import {
+  emitOrderAccepted,
+  emitOrderAssigned,
+  emitOrderCancelled,
+  emitOrderCreated,
+  emitOrderDelivered,
+  emitOrderPickedUp,
+  emitRiderLocationUpdated,
+} from "../realtime/socketEvents.js";
+import {
   haversineDistanceMeters,
   stepTowardsCoordinate,
 } from "../utils/geo.js";
@@ -172,7 +181,10 @@ export async function createOrder({
 
     await client.query("COMMIT");
 
-    return toOrderDto(orderResult.rows[0]);
+    const order = toOrderDto(orderResult.rows[0]);
+    emitOrderCreated(order);
+
+    return order;
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
     throw error;
@@ -282,6 +294,20 @@ export async function acceptOrder(orderId, adminUserId) {
     const order = await fetchOrderWithHistory(client, orderId);
 
     await client.query("COMMIT");
+
+    emitOrderAccepted({
+      orderId: order.id,
+      storeId: order.storeId,
+      acceptedAt: order.acceptedAt,
+    });
+    if (!queuedForRider && order.riderId) {
+      emitOrderAssigned({
+        orderId: order.id,
+        storeId: order.storeId,
+        riderId: order.riderId,
+        assignedAt: order.assignedAt,
+      });
+    }
 
     return { order, queuedForRider };
   } catch (error) {
@@ -394,6 +420,14 @@ export async function cancelOrder(orderId, adminUserId, cancelReason) {
 
     await client.query("COMMIT");
 
+    emitOrderCancelled({
+      orderId: order.id,
+      storeId: order.storeId,
+      fromStatus: targetOrder.status,
+      cancelReason: order.cancelReason,
+      cancelledAt: order.cancelledAt,
+    });
+
     return order;
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
@@ -438,7 +472,7 @@ export async function cancelExpiredPlacedOrders({
        FROM expired
        WHERE o.id = expired.id
          AND o.status = 'placed'
-       RETURNING o.id, o.cancelled_at`,
+       RETURNING o.id, o.store_id, o.cancelled_at`,
       [validTimeoutSeconds, validBatchSize, validReason]
     );
 
@@ -470,6 +504,16 @@ export async function cancelExpiredPlacedOrders({
     }
 
     await client.query("COMMIT");
+
+    for (const row of cancelledRows) {
+      emitOrderCancelled({
+        orderId: row.id,
+        storeId: row.store_id,
+        fromStatus: "placed",
+        cancelReason: validReason,
+        cancelledAt: row.cancelled_at,
+      });
+    }
 
     return {
       cancelledCount: cancelledRows.length,
@@ -506,6 +550,7 @@ async function advanceSingleRiderMovement(riderId, stepMeters, stepFn) {
 
     const orderResult = await client.query(
       `SELECT o.id,
+              o.store_id,
               o.status,
               o.customer_latitude,
               o.customer_longitude,
@@ -544,16 +589,23 @@ async function advanceSingleRiderMovement(riderId, stepMeters, stepFn) {
       stepMeters
     );
 
-    await client.query(
+    const coordsChanged =
+      nextPosition.latitude !== rider.current_latitude ||
+      nextPosition.longitude !== rider.current_longitude;
+
+    const riderUpdateRes = await client.query(
       `UPDATE riders
        SET current_latitude = $1,
            current_longitude = $2,
            updated_at = NOW()
-       WHERE id = $3`,
+       WHERE id = $3
+       RETURNING updated_at`,
       [nextPosition.latitude, nextPosition.longitude, riderId]
     );
 
     let transitionedTo = null;
+    let pickedUpAt = null;
+    let deliveredAt = null;
 
     if (nextPosition.arrived && targetOrder.status === "rider_assigned") {
       const pickupRes = await client.query(
@@ -567,12 +619,13 @@ async function advanceSingleRiderMovement(riderId, stepMeters, stepFn) {
       );
 
       if (pickupRes.rows.length > 0) {
+        pickedUpAt = pickupRes.rows[0].picked_up_at;
         await client.query(
           `INSERT INTO order_status_history (
              order_id, from_status, to_status, changed_by, note, changed_at
            )
            VALUES ($1, 'rider_assigned', 'picked_up', NULL, 'Rider arrived at store and picked up order', $2)`,
-          [targetOrder.id, pickupRes.rows[0].picked_up_at]
+          [targetOrder.id, pickedUpAt]
         );
         transitionedTo = "picked_up";
       }
@@ -588,18 +641,44 @@ async function advanceSingleRiderMovement(riderId, stepMeters, stepFn) {
       );
 
       if (deliveredRes.rows.length > 0) {
+        deliveredAt = deliveredRes.rows[0].delivered_at;
         await client.query(
           `INSERT INTO order_status_history (
              order_id, from_status, to_status, changed_by, note, changed_at
            )
            VALUES ($1, 'picked_up', 'delivered', NULL, 'Order delivered to customer', $2)`,
-          [targetOrder.id, deliveredRes.rows[0].delivered_at]
+          [targetOrder.id, deliveredAt]
         );
         transitionedTo = "delivered";
       }
     }
 
     await client.query("COMMIT");
+
+    if (coordsChanged) {
+      emitRiderLocationUpdated({
+        riderId,
+        currentLatitude: nextPosition.latitude,
+        currentLongitude: nextPosition.longitude,
+        updatedAt: riderUpdateRes.rows[0]?.updated_at || new Date().toISOString(),
+      });
+    }
+
+    if (transitionedTo === "picked_up") {
+      emitOrderPickedUp({
+        orderId: targetOrder.id,
+        storeId: targetOrder.store_id,
+        riderId,
+        pickedUpAt,
+      });
+    } else if (transitionedTo === "delivered") {
+      emitOrderDelivered({
+        orderId: targetOrder.id,
+        storeId: targetOrder.store_id,
+        riderId,
+        deliveredAt,
+      });
+    }
 
     return { moved: true, transitionedTo };
   } catch (error) {
@@ -675,6 +754,7 @@ async function assignSingleQueuedOrder(orderId) {
 
     const orderResult = await client.query(
       `SELECT o.id,
+              o.store_id,
               o.status,
               s.latitude AS store_latitude,
               s.longitude AS store_longitude
@@ -729,6 +809,15 @@ async function assignSingleQueuedOrder(orderId) {
     }
 
     await client.query("COMMIT");
+
+    if (assignRes.rows.length > 0) {
+      emitOrderAssigned({
+        orderId,
+        storeId: queuedOrder.store_id,
+        riderId: chosenRider.id,
+        assignedAt: assignRes.rows[0].assigned_at,
+      });
+    }
 
     return { assigned: assignRes.rows.length > 0, noCapacity: false };
   } catch (error) {

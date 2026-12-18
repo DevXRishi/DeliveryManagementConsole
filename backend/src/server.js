@@ -1,7 +1,9 @@
 import "dotenv/config";
+import http from "node:http";
 import app from "./app.js";
 import pool from "./config/db.js";
 import { validateJwtConfig } from "./config/jwt.js";
+import { createSocketServer } from "./realtime/socketServer.js";
 import {
   getAutoCancelConfig,
   startAutoCancelWorker,
@@ -18,9 +20,13 @@ getMovementConfig();
 const PORT = process.env.PORT || 5000;
 let autoCancelWorker = null;
 let riderMovementWorker = null;
+let socketServer = null;
 let isShuttingDown = false;
 
-const server = app.listen(PORT, () => {
+const server = http.createServer(app);
+socketServer = createSocketServer(server);
+
+server.listen(PORT, () => {
   if (isShuttingDown) {
     if (server.listening) {
       server.close((error) => {
@@ -55,6 +61,10 @@ async function shutdown(signal) {
     }
     if (riderMovementWorker) {
       await riderMovementWorker.stop();
+    }
+
+    if (socketServer) {
+      await socketServer.close();
     }
 
     if (server.listening) {

@@ -1,6 +1,9 @@
 const MIN_JWT_SECRET_LENGTH = 32;
-const PLACEHOLDER_JWT_SECRET =
-  "replace_with_a_long_random_secret_at_least_32_chars";
+const KNOWN_PLACEHOLDER_SECRETS = new Set([
+  "replace_with_a_long_random_secret_at_least_32_chars",
+  "replace_with_your_own_generated_32_plus_char_secret",
+]);
+const PLACEHOLDER_PREFIX_PATTERN = /^replace_with_/i;
 const EXPIRES_IN_PATTERN =
   /^(\d+(?:\.\d+)?)\s*(ms|s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|week|weeks|y|yr|yrs|year|years)?$/i;
 
@@ -40,9 +43,12 @@ export function getJwtConfig() {
     );
   }
 
-  if (secret === PLACEHOLDER_JWT_SECRET) {
+  if (
+    KNOWN_PLACEHOLDER_SECRETS.has(secret) ||
+    PLACEHOLDER_PREFIX_PATTERN.test(secret)
+  ) {
     throw new Error(
-      "JWT_SECRET must not use the example placeholder value from .env.example"
+      "JWT_SECRET must not use a placeholder value from .env.example"
     );
   }
 

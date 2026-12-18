@@ -11,6 +11,7 @@
     "db:seed-riders": "node src/db/seedRiders.js",
     "db:seed-stores": "node src/db/seedStores.js",
     "db:seed-orders": "node src/db/seedOrders.js",
+    "lint": "node scripts/lint.js",
     "test": "node --test --test-concurrency=1"
   },
   "dependencies": {
@@ -21,6 +22,10 @@
     "express-rate-limit": "^8.7.6",
     "helmet": "^8.3.1",
     "jsonwebtoken": "^9.0.3",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "socket.io": "^4.8.4"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.4"
   }
 }

@@ -40,6 +40,16 @@ describe("JWT config validation", () => {
           !err.message.includes(PLACEHOLDER_SECRET)
       );
 
+      const customPlaceholder =
+        "replace_with_your_own_generated_32_plus_char_secret";
+      process.env.JWT_SECRET = customPlaceholder;
+      assert.throws(
+        () => validateJwtConfig(),
+        (err) =>
+          /placeholder/i.test(err.message) &&
+          !err.message.includes(customPlaceholder)
+      );
+
       process.env.JWT_SECRET = TEST_SECRET;
       const cfg = validateJwtConfig();
       assert.equal(cfg.secret, TEST_SECRET);
